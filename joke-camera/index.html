@@ -121,7 +121,7 @@
 </div>
 
 <script type="module">
-const VERSION = '5';
+const VERSION = '6';
 const verEl = document.getElementById('ver'), startVerEl = document.getElementById('startVer');
 verEl.textContent = '版 ' + VERSION;
 startVerEl.textContent = '版 ' + VERSION + '（最新か確認中…）';
@@ -232,7 +232,7 @@ for (const m of MODES) {
 /* ---------- カメラ ---------- */
 const video = document.getElementById('video');
 const photo = document.getElementById('photo');
-let photoMode = false;
+let photoMode = false, photoReady = false;
 // いま調べている元（カメラ映像か写真）
 const srcEl = () => photoMode ? photo : video;
 const srcW = () => photoMode ? photo.naturalWidth : video.videoWidth;
@@ -278,7 +278,7 @@ async function loadDetector() {
 // SFace で顔の特徴を128個の数にし、このスマホの中だけに記録して照らし合わせる
 const PEOPLE_KEY = 'joke-camera-people-v1';
 const MAX_PEOPLE = 300;
-const SAME_PERSON = 0.42;   // 似ている度合い（-1〜1）がこれ以上なら同じ人とみなす
+const SAME_PERSON = 0.72;   // 似ている度合い（-1〜1）がこれ以上なら同じ人とみなす（AI画像の家族写真で、同じ人0.94〜0.98・別人は最大0.62だった）
 const SAMPLES = 3;          // 何枚分の顔を平均してから照らし合わせるか
 let people = [];
 try { people = JSON.parse(localStorage.getItem(PEOPLE_KEY) || '[]'); } catch (e) { people = []; }
@@ -361,9 +361,14 @@ function alignFace(kp) {
 const normalize = v => { let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n) || 1; return v.map(x => x / n); };
 const cosine = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 
+// 左右反転した顔でも計算して足す（向きや写真の反転に強くする）
 async function embed(kp) {
-  const out = await recognizer.run(alignFace(kp));
-  return normalize(Array.from(out.emb));
+  const input = alignFace(kp);
+  const flipped = new Float32Array(input.length);
+  for (let c = 0; c < 3; c++) for (let y = 0; y < 112; y++) for (let x = 0; x < 112; x++)
+    flipped[c * 12544 + y * 112 + x] = input[c * 12544 + y * 112 + 111 - x];
+  const a = (await recognizer.run(input)).emb, b = (await recognizer.run(flipped)).emb;
+  return normalize(Array.from(a, (v, i) => v + b[i]));
 }
 
 // 毎フレーム呼ぶ。まだ誰か分からない人の顔を1つずつ調べる
@@ -376,7 +381,8 @@ async function identifyStep(now) {
     const t0 = performance.now();
     t.samples.push(await embed(t.kp));
     if (DEBUG && t.samples.length === 1) log('embed ms', Math.round(performance.now() - t0));
-    if (t.samples.length >= SAMPLES) assignPerson(t);
+    // 写真は止まっているので1回で十分
+    if (t.samples.length >= (photoMode ? 1 : SAMPLES)) assignPerson(t);
   } catch (e) { log('embed error', String(e)); t.gaveUp = true; }
   recognizing = false;
 }
@@ -408,6 +414,9 @@ function assignPerson(t) {
   t.person.e = t.person.e.map(x => Math.round(x * 1e4) / 1e4);
   savePeople();
 }
+
+// 調査用（?debug のときだけ）
+if (DEBUG) window.__jc = { get tracks() { return tracks; }, alignFace, alignCanvas };
 
 /* ---------- 人ごとの追跡（画面に映っている間、同じ人を追いかける） ---------- */
 let tracks = [];
@@ -589,23 +598,47 @@ function overlaps(a, b) {
   return ix * iy > 0.3 * Math.min(a.w * a.h, b.w * b.h);
 }
 
+// 写真は止まっているので、最初に全体と区切った部分をすべて調べて、結果を使い回す
+let photoBoxes = null, photoBoxesSrc = '';
 function detectFaces() {
+  if (photoMode) {
+    if (!photoReady) return [];
+    if (photoBoxesSrc !== photo.src) {
+      // 細かく区切って拡大した部分の結果ほど顔の位置が正確なので、小さい区切りから順に採用し、全体は最後
+      const vw = srcW(), vh = srcH();
+      photoBoxes = [];
+      for (const t of makeTiles(vw, vh).sort((a, b) => a.size - b.size))
+        for (const b of detectTile(t)) if (!photoBoxes.some(o => overlaps(o, b))) photoBoxes.push(b);
+      for (const b of detector.detectForVideo(srcEl(), ++detectTs).detections.map(d => toBox(d, 0, 0, 1, vw, vh)))
+        if (!photoBoxes.some(o => overlaps(o, b))) photoBoxes.push(b);
+      photoBoxesSrc = photo.src;
+      log('photo faces', photoBoxes.length);
+    }
+    return photoBoxes.map(b => ({ ...b }));
+  }
+  return detectOnce();
+}
+function detectOnce() {
   const vw = srcW(), vh = srcH();
   const key = vw + 'x' + vh;
   if (key !== tilesKey) { tiles = makeTiles(vw, vh); tilesKey = key; tileIndex = 0; log('tiles', tiles.length); }
   const boxes = detector.detectForVideo(srcEl(), ++detectTs).detections.map(d => toBox(d, 0, 0, 1, vw, vh));
   if (tiles.length) {
-    const t = tiles[tileIndex++ % tiles.length];
-    tileCtx.drawImage(srcEl(), t.x, t.y, t.size, t.size, 0, 0, 256, 256);
-    const k = t.size / 256;
-    for (const d of detector.detectForVideo(tileCanvas, ++detectTs).detections) {
-      const b = toBox(d, t.x, t.y, k, t.size, t.size);
-      // 区切りの端で切れた顔は使わない
-      if (b.x - t.x < 2 || b.y - t.y < 2 || t.x + t.size - b.x - b.w < 2 || t.y + t.size - b.y - b.h < 2) continue;
-      if (!boxes.some(o => overlaps(o, b))) boxes.push(b);
-    }
+    for (const b of detectTile(tiles[tileIndex++ % tiles.length])) if (!boxes.some(o => overlaps(o, b))) boxes.push(b);
   }
   return boxes;
+}
+// 区切った一部分を拡大して調べる
+function detectTile(t) {
+  tileCtx.drawImage(srcEl(), t.x, t.y, t.size, t.size, 0, 0, 256, 256);
+  const k = t.size / 256, out = [];
+  for (const d of detector.detectForVideo(tileCanvas, ++detectTs).detections) {
+    const b = toBox(d, t.x, t.y, k, t.size, t.size);
+    // 区切りの端で切れた顔は使わない
+    if (b.x - t.x < 2 || b.y - t.y < 2 || t.x + t.size - b.x - b.w < 2 || t.y + t.size - b.y - b.h < 2) continue;
+    out.push(b);
+  }
+  return out;
 }
 
 let lastVideoTime = -1;
@@ -697,13 +730,16 @@ async function usePhoto(file) {
   if (!file) return false;
   if (file.type && !file.type.startsWith('image/')) { alert('画像のファイルを選んでください。'); return false; }
   const url = URL.createObjectURL(file);
+  photoReady = false; // 読み込み終わるまで顔を探さない
   photo.src = url;
   try { await photo.decode(); } catch (e) { alert('この画像は読み込めませんでした。'); log('photo decode', String(e)); return false; }
+  photoBoxesSrc = '';
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   photoMode = true;
   photo.classList.remove('hidden'); video.classList.add('hidden');
   document.getElementById('flip').textContent = 'カメラ';
   tracks = [];
+  photoReady = true;
   log('photo', photo.naturalWidth + 'x' + photo.naturalHeight);
   return true;
 }
