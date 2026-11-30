@@ -22,6 +22,10 @@
   video, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
   video { object-fit: cover; }
   video.mirror { transform: scaleX(-1); }
+  #photo { position: absolute; left: 0; width: 100%; object-fit: contain; }
+  .left { display: flex; gap: 10px; }
+  #status .secondary { margin-top: 10px; border: 1px solid var(--line); border-radius: 12px; background: transparent;
+    color: var(--fg); font: inherit; font-weight: 700; font-size: 15px; padding: 11px 22px; width: 100%; }
 
   /* 上の帯 */
   .top { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top) + 8px) 12px 8px;
@@ -78,6 +82,7 @@
 <body>
 <div id="stage">
   <video id="video" playsinline muted autoplay></video>
+  <img id="photo" class="hidden" alt="">
   <canvas id="overlay"></canvas>
 </div>
 
@@ -89,7 +94,10 @@
 
 
 <div class="bottom">
-  <button class="round" id="flip" type="button">切替</button>
+  <div class="left">
+    <button class="round" id="pick" type="button">写真</button>
+    <button class="round" id="flip" type="button">切替</button>
+  </div>
   <button class="shutter" id="snap" type="button" aria-label="撮影"></button>
   <button class="round" id="reset" type="button">再<br>スキャン</button>
 </div>
@@ -97,8 +105,9 @@
 <div id="status">
   <h2>ジョーク測定カメラ</h2>
   <div class="startver" id="startVer"></div>
-  <p>カメラに映った人の頭の上に、<br>でたらめな数値を表示します。<br>映像はどこにも送信しません。</p>
+  <p>カメラに映った人や、写真の人の頭の上に、<br>でたらめな数値を表示します。<br>映像や写真はどこにも送信しません。</p>
   <button class="primary" id="start" type="button">カメラを起動</button>
+  <button class="secondary" id="startPhoto" type="button">写真から測る</button>
 </div>
 
 <div id="shot" class="hidden">
@@ -112,7 +121,7 @@
 </div>
 
 <script type="module">
-const VERSION = '4';
+const VERSION = '5';
 const verEl = document.getElementById('ver'), startVerEl = document.getElementById('startVer');
 verEl.textContent = '版 ' + VERSION;
 startVerEl.textContent = '版 ' + VERSION + '（最新か確認中…）';
@@ -222,6 +231,13 @@ for (const m of MODES) {
 
 /* ---------- カメラ ---------- */
 const video = document.getElementById('video');
+const photo = document.getElementById('photo');
+let photoMode = false;
+// いま調べている元（カメラ映像か写真）
+const srcEl = () => photoMode ? photo : video;
+const srcW = () => photoMode ? photo.naturalWidth : video.videoWidth;
+const srcH = () => photoMode ? photo.naturalHeight : video.videoHeight;
+const srcMirror = () => !photoMode && video.classList.contains('mirror');
 const overlay = document.getElementById('overlay');
 const ctx = overlay.getContext('2d');
 const statusEl = document.getElementById('status');
@@ -334,7 +350,7 @@ function alignFace(kp) {
   alignCtx.setTransform(1, 0, 0, 1, 0, 0);
   alignCtx.fillStyle = '#000'; alignCtx.fillRect(0, 0, 112, 112);
   alignCtx.setTransform(a, b, -b, a, dx - (a * sx - b * sy), dy - (b * sx + a * sy));
-  alignCtx.drawImage(video, 0, 0);
+  alignCtx.drawImage(srcEl(), 0, 0);
   const px = alignCtx.getImageData(0, 0, 112, 112).data;
   const input = new Float32Array(3 * 112 * 112);
   for (let i = 0, j = 0; i < 112 * 112; i++, j += 4) {
@@ -452,11 +468,13 @@ const levelColor = lv => lv < .34 ? '#3dff3d' : lv < .67 ? '#ffee00' : '#ff2a2a'
 
 /* ---------- 描画 ---------- */
 // 映像の座標 → 表示している画面の座標（object-fit: cover と左右反転を考える）
-function viewMap(W, H) {
-  const vw = video.videoWidth, vh = video.videoHeight;
-  const s = Math.max(W / vw, H / vh);
-  const ox = (W - vw * s) / 2, oy = (H - vh * s) / 2;
-  const mirror = video.classList.contains('mirror');
+// 写真のときは上下のボタンの間に全体が収まるように（top, bottom はその余白）
+function viewMap(W, H, top = 0, bottom = 0) {
+  const vw = srcW(), vh = srcH();
+  const AH = H - top - bottom;
+  const s = photoMode ? Math.min(W / vw, AH / vh) : Math.max(W / vw, H / vh);
+  const ox = (W - vw * s) / 2, oy = photoMode ? top + (AH - vh * s) / 2 : (H - vh * s) / 2;
+  const mirror = srcMirror();
   return { s, map: (x, y) => [mirror ? W - (ox + x * s) : ox + x * s, oy + y * s] };
 }
 
@@ -572,13 +590,13 @@ function overlaps(a, b) {
 }
 
 function detectFaces() {
-  const vw = video.videoWidth, vh = video.videoHeight;
+  const vw = srcW(), vh = srcH();
   const key = vw + 'x' + vh;
   if (key !== tilesKey) { tiles = makeTiles(vw, vh); tilesKey = key; tileIndex = 0; log('tiles', tiles.length); }
-  const boxes = detector.detectForVideo(video, ++detectTs).detections.map(d => toBox(d, 0, 0, 1, vw, vh));
+  const boxes = detector.detectForVideo(srcEl(), ++detectTs).detections.map(d => toBox(d, 0, 0, 1, vw, vh));
   if (tiles.length) {
     const t = tiles[tileIndex++ % tiles.length];
-    tileCtx.drawImage(video, t.x, t.y, t.size, t.size, 0, 0, 256, 256);
+    tileCtx.drawImage(srcEl(), t.x, t.y, t.size, t.size, 0, 0, 256, 256);
     const k = t.size / 256;
     for (const d of detector.detectForVideo(tileCanvas, ++detectTs).detections) {
       const b = toBox(d, t.x, t.y, k, t.size, t.size);
@@ -593,9 +611,10 @@ function detectFaces() {
 let lastVideoTime = -1;
 function loop() {
   requestAnimationFrame(loop);
-  if (!video.videoWidth) return;
+  if (!srcW()) return;
   const now = performance.now();
-  if (detector && video.currentTime !== lastVideoTime) {
+  // 写真は止まっているので毎回調べる（区切った部分を順番に見て、小さい顔も拾う）
+  if (detector && (photoMode || video.currentTime !== lastVideoTime)) {
     lastVideoTime = video.currentTime;
     try { updateTracks(detectFaces(), now); identifyStep(now); }
     catch (e) { log('detect error', String(e)); }
@@ -608,7 +627,8 @@ function loop() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
   const topH = document.querySelector('.top').offsetHeight, bottomH = document.querySelector('.bottom').offsetHeight;
-  drawLabels(ctx, W, H, viewMap(W, H), 1, now, topH);
+  if (photoMode) { photo.style.top = topH + 'px'; photo.style.height = (H - topH - bottomH) + 'px'; }
+  drawLabels(ctx, W, H, viewMap(W, H, topH, bottomH), 1, now, topH);
   drawScanBar(ctx, W, H, now, bottomH);
 }
 
@@ -616,19 +636,20 @@ function loop() {
 const shot = document.getElementById('shot');
 let shotBlob = null;
 document.getElementById('snap').onclick = async () => {
-  if (!video.videoWidth) return;
-  // 画面に見えている範囲をそのまま写真にする
-  const W = overlay.clientWidth, H = overlay.clientHeight;
+  if (!srcW()) return;
+  // カメラは画面に見えている範囲を、写真は写真全体を、数値付きの画像にする
+  let W = overlay.clientWidth, H = overlay.clientHeight;
+  if (photoMode) { const f = 800 / Math.max(srcW(), srcH()); W = Math.round(srcW() * f); H = Math.round(srcH() * f); }
   const k = 2;
   const cv = document.createElement('canvas');
   cv.width = Math.round(W * k); cv.height = Math.round(H * k);
   const c = cv.getContext('2d');
   c.scale(k, k);
   const m = viewMap(W, H);
-  const vw = video.videoWidth * m.s, vh = video.videoHeight * m.s;
+  const vw = srcW() * m.s, vh = srcH() * m.s;
   c.save();
-  if (video.classList.contains('mirror')) { c.translate(W, 0); c.scale(-1, 1); }
-  c.drawImage(video, (W - vw) / 2, (H - vh) / 2, vw, vh);
+  if (srcMirror()) { c.translate(W, 0); c.scale(-1, 1); }
+  c.drawImage(srcEl(), (W - vw) / 2, (H - vh) / 2, vw, vh);
   c.restore();
   drawLabels(c, W, H, m, 1, performance.now(), 30);
   drawClock(c, 10);
@@ -653,10 +674,69 @@ document.getElementById('shotShare').onclick = async () => {
 
 /* ---------- ボタン ---------- */
 document.getElementById('flip').onclick = async () => {
+  if (photoMode) { // 写真からカメラに戻る
+    try { await useCamera(); } catch (e) { log('camera back failed', String(e)); }
+    return;
+  }
   facing = facing === 'user' ? 'environment' : 'user';
   try { await openCamera(); } catch (e) { log('flip failed', String(e)); }
 };
+
+/* ---------- 写真から測る ---------- */
+// Android の一部の端末では accept="image/*" だと選んだ画像が届かないので、Android では付けない（背景透過ツールと同じ）
+const fileInput = document.createElement('input');
+fileInput.type = 'file';
+if (!/Android/i.test(navigator.userAgent)) fileInput.accept = 'image/*';
+fileInput.style.display = 'none';
+document.body.append(fileInput);
+let pickResolve = null;
+fileInput.onchange = () => { const f = fileInput.files[0]; fileInput.value = ''; log('file', f ? f.type + ' ' + f.size : 'none'); pickResolve?.(f); };
+function pickFile() { return new Promise(ok => { pickResolve = ok; fileInput.click(); }); }
+
+async function usePhoto(file) {
+  if (!file) return false;
+  if (file.type && !file.type.startsWith('image/')) { alert('画像のファイルを選んでください。'); return false; }
+  const url = URL.createObjectURL(file);
+  photo.src = url;
+  try { await photo.decode(); } catch (e) { alert('この画像は読み込めませんでした。'); log('photo decode', String(e)); return false; }
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  photoMode = true;
+  photo.classList.remove('hidden'); video.classList.add('hidden');
+  document.getElementById('flip').textContent = 'カメラ';
+  tracks = [];
+  log('photo', photo.naturalWidth + 'x' + photo.naturalHeight);
+  return true;
+}
+async function useCamera() {
+  photoMode = false;
+  photo.classList.add('hidden'); video.classList.remove('hidden');
+  document.getElementById('flip').textContent = '切替';
+  await openCamera();
+}
+document.getElementById('pick').onclick = async () => { await usePhoto(await pickFile()); };
 document.getElementById('reset').onclick = () => { tracks = []; log('reset'); };
+
+let modelsStarted = false;
+async function startModels() {
+  if (modelsStarted) return;
+  modelsStarted = true;
+  requestAnimationFrame(loop);
+  try { await loadDetector(); }
+  catch (e) {
+    log('detector error', String(e));
+    statusEl.classList.remove('hidden');
+    statusEl.innerHTML = '<p class="err">顔を見つける部品を読み込めませんでした。<br>電波のよい所で開き直してください。</p>';
+    return;
+  }
+  // 顔を見分ける部品は失敗しても、記録なし（毎回ちがう数値）で動かす
+  try { await loadRecognizer(); }
+  catch (e) { log('recognizer error', String(e)); }
+}
+document.getElementById('startPhoto').onclick = async () => {
+  if (!await usePhoto(await pickFile())) return;
+  statusEl.classList.add('hidden');
+  await startModels();
+};
 
 document.getElementById('start').onclick = async () => {
   const btn = document.getElementById('start');
@@ -675,17 +755,7 @@ document.getElementById('start').onclick = async () => {
     btn.textContent = 'もう一度'; btn.disabled = false; return;
   }
   statusEl.classList.add('hidden');
-  requestAnimationFrame(loop);
-  try { await loadDetector(); }
-  catch (e) {
-    log('detector error', String(e));
-    statusEl.classList.remove('hidden');
-    statusEl.innerHTML = '<p class="err">顔を見つける部品を読み込めませんでした。<br>電波のよい所で開き直してください。</p>';
-    return;
-  }
-  // 顔を見分ける部品は失敗しても、記録なし（毎回ちがう数値）で動かす
-  try { await loadRecognizer(); }
-  catch (e) { log('recognizer error', String(e)); }
+  await startModels();
 };
 </script>
 </body>
