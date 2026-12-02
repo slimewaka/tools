@@ -121,7 +121,7 @@
 </div>
 
 <script type="module">
-const VERSION = '10';
+const VERSION = '11';
 const verEl = document.getElementById('ver'), startVerEl = document.getElementById('startVer');
 verEl.textContent = '版 ' + VERSION;
 startVerEl.textContent = '版 ' + VERSION + '（最新か確認中…）';
@@ -471,7 +471,8 @@ const ageOf = (a, o) => { // 100段階の確率から年齢を出す（human と
 };
 // 切り出し方を変えた4枚（広さ2通り×左右反転）をまとめて推定する
 async function estimateAttr(t, variants = null) {
-  variants = variants || [1.45, 1.7].flatMap(sc => [[sc, false], [sc, true]]);
+  // 写真は4通り（広さ2通り×左右反転）、カメラは軽くするため2通り（何回かに分けて調べるので十分）
+  variants = variants || (photoMode ? [1.45, 1.7].flatMap(sc => [[sc, false], [sc, true]]) : [[1.45, false], [1.7, true]]);
   const imgs = [];
   for (const [sc, fl] of variants) if (drawAttrCrop(t, sc, fl)) imgs.push(tf.browser.fromPixels(attrCanvas));
   if (!imgs.length) return null;
@@ -519,17 +520,23 @@ function mergeAttr(a, r) {
   a.age = median(a.ages); a.flat = median(a.flats); a.illust = a.flat > 0.3;
   return a;
 }
-// カメラは1人につき5回（0.4秒おき）まで、記録した人は映るたびに足して9回分まで。写真は1回
+// カメラは1人につき5回（1秒おき）まで、記録した人は映るたびに足して9回分まで。写真は1回
 function wantsAttr(t, now) {
   if (t.attrFail || t.w < 36) return false;
   const a = attrOf(t), n = a?.ages?.length || 0;
   if (!a) return true;
   if (photoMode) return false;
-  return n < ATTR_MAX && (t.attrRuns || 0) < 5 && now - (t.attrAt || 0) > 400;
+  return n < ATTR_MAX && (t.attrRuns || 0) < 5 && now - (t.attrAt || 0) > 1000;
 }
 // 毎フレーム呼ぶ。まだ男女・年齢が分からない人を1人ずつ調べる
 async function attrStep(now) {
   if (!attrModel || attrBusy) return;
+  // 男女・年齢を使う項目（年齢・経験人数・大きさ）を選んでいるときは、すぐ調べる。
+  // ほかの項目のときは、映っている人の数値が出そろって手が空いてから、裏で先に調べておく（最初の表示を遅くしない）
+  if (!(mode.adult || mode.needsAttr)) {
+    const visible = tracks.filter(t => now - t.seen < 900);
+    if (!visible.length || visible.some(t => !t.person || !valueOf(t, mode.id))) return;
+  }
   const t = tracks.find(t => t.seen === now && wantsAttr(t, now));
   if (!t) return;
   attrBusy = true;
