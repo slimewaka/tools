@@ -121,7 +121,7 @@
 </div>
 
 <script type="module">
-const VERSION = '9';
+const VERSION = '10';
 const verEl = document.getElementById('ver'), startVerEl = document.getElementById('startVer');
 verEl.textContent = '版 ' + VERSION;
 startVerEl.textContent = '版 ' + VERSION + '（最新か確認中…）';
@@ -581,7 +581,7 @@ function updateTracks(boxes, now) {
 const MEASURE_MS = 1600;
 const ID_WAIT_MS = 5000; // 顔を見分けられないまま、これ以上たったら記録なしで数値を出す
 const valueOf = (t, id) => t.person ? t.person.vals[id] : t.values[id];
-const ADULT_AGE = 14; // 推定年齢がこれ未満なら、大人向けの項目は出さない（ユーザー指定: 日本人14歳・外国人10歳。人種は見分けられないので一律14歳）
+const ADULT_AGE = 10; // 推定年齢がこれ未満なら、大人向けの項目は出さない（ユーザー指定: 全員一律10歳未満。版10）
 const attrOf = t => t.person?.attr || t.attr || null;
 function labelFor(t, now) {
   const el = now - t.measureStart;
