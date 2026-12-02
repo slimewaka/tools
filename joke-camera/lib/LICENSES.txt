@@ -20,3 +20,11 @@
    ort.wasm.min.js, ort-wasm-simd-threaded.mjs, ort-wasm-simd-threaded.wasm
    Copyright (c) Microsoft Corporation
    MIT License  https://github.com/microsoft/onnxruntime/blob/main/LICENSE
+
+5. 男女・年齢の推定モデル HSE FaceRes（faceres.json, faceres.bin）
+   元: https://github.com/HSE-asavchenko/HSE_FaceRec_tf （Apache License 2.0）
+   TensorFlow.js 形式への変換: @vladmandic/human 3.3.6 の models（MIT License, Copyright (c) Vladimir Mandic）
+
+6. TensorFlow.js 4.22.0（tf.min.js）
+   Copyright Google LLC
+   Apache License 2.0  https://www.apache.org/licenses/LICENSE-2.0
