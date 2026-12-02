@@ -121,7 +121,7 @@
 </div>
 
 <script type="module">
-const VERSION = '7';
+const VERSION = '8';
 const verEl = document.getElementById('ver'), startVerEl = document.getElementById('startVer');
 verEl.textContent = '版 ' + VERSION;
 startVerEl.textContent = '版 ' + VERSION + '（最新か確認中…）';
@@ -426,7 +426,7 @@ function assignPerson(t) {
     t.person = p;
     log('new person', p.id, 'best', bestSim.toFixed(3));
   }
-  if (!t.person.attr && t.attr) t.person.attr = t.attr;
+  if (t.attr) t.person.attr = t.person.attr?.ages ? t.person.attr : t.attr;
   t.person.e = t.person.e.map(x => Math.round(x * 1e4) / 1e4);
   savePeople();
 }
@@ -499,19 +499,38 @@ function flatness() {
   return flat / n;
 }
 // 切り出し方を変えて4回推定し、真ん中の値を使う（1回だと大きく外れることがある）
+const median = arr => { const a = [...arr].sort((x, y) => x - y); return a[Math.floor(a.length / 2)]; };
 async function estimateAttrRobust(t) {
   const r = await estimateAttr(t);
   if (!r) return null;
-  const med = arr => { const a = [...arr].sort((x, y) => x - y); return a[Math.floor(a.length / 2)]; };
   const g = r.gs.reduce((s, x) => s + x, 0) / r.gs.length;
   drawAttrCrop(t, 1.0, false, 0);
-  const flat = flatness();
-  return { sex: g > 0.5 ? 'm' : 'f', sexScore: Math.abs(g - 0.5) * 2, age: med(r.ages), flat: Math.round(flat * 1000) / 1000, illust: flat > 0.3 };
+  return { g, age: median(r.ages), flat: Math.round(flatness() * 1000) / 1000 };
+}
+// 推定を何回分もためて、真ん中の値で決める（カメラは照明・向き・ぶれで1回だと大きく外れる）
+const ATTR_MAX = 9;
+function mergeAttr(a, r) {
+  a = a ? { ...a } : { gs: [], ages: [], flats: [] };
+  a.gs = [...(a.gs || []), r.g].slice(-ATTR_MAX);
+  a.ages = [...(a.ages || []), r.age].slice(-ATTR_MAX);
+  a.flats = [...(a.flats || []), r.flat].slice(-ATTR_MAX);
+  const g = a.gs.reduce((s, x) => s + x, 0) / a.gs.length;
+  a.sex = g > 0.5 ? 'm' : 'f'; a.sexScore = Math.abs(g - 0.5) * 2;
+  a.age = median(a.ages); a.flat = median(a.flats); a.illust = a.flat > 0.3;
+  return a;
+}
+// カメラは1人につき5回（0.4秒おき）まで、記録した人は映るたびに足して9回分まで。写真は1回
+function wantsAttr(t, now) {
+  if (t.attrFail || t.w < 36) return false;
+  const a = attrOf(t), n = a?.ages?.length || 0;
+  if (!a) return true;
+  if (photoMode) return false;
+  return n < ATTR_MAX && (t.attrRuns || 0) < 5 && now - (t.attrAt || 0) > 400;
 }
 // 毎フレーム呼ぶ。まだ男女・年齢が分からない人を1人ずつ調べる
 async function attrStep(now) {
   if (!attrModel || attrBusy) return;
-  const t = tracks.find(t => !attrOf(t) && !t.attrFail && t.seen === now && t.w >= 36);
+  const t = tracks.find(t => t.seen === now && wantsAttr(t, now));
   if (!t) return;
   attrBusy = true;
   try {
@@ -519,9 +538,11 @@ async function attrStep(now) {
     const r = await estimateAttrRobust(t);
     if (DEBUG) log('attr ms', Math.round(performance.now() - t0));
     if (r) {
-      t.attr = r;
-      if (t.person && !t.person.attr) { t.person.attr = r; savePeople(); }
-      log('attr', t.id, r.sex, r.age, r.sexScore.toFixed(2), 'flat', r.flat);
+      t.attrRuns = (t.attrRuns || 0) + 1; t.attrAt = performance.now();
+      const a = mergeAttr(attrOf(t), r);
+      t.attr = a;
+      if (t.person) { t.person.attr = a; savePeople(); }
+      log('attr', t.id, a.sex, 'age', r.age, '->', a.age, 'n', a.ages.length, 'flat', r.flat);
     } else t.attrFail = true;
   } catch (e) { log('attr error', String(e)); t.attrFail = true; }
   attrBusy = false;
@@ -560,7 +581,7 @@ function updateTracks(boxes, now) {
 const MEASURE_MS = 1600;
 const ID_WAIT_MS = 5000; // 顔を見分けられないまま、これ以上たったら記録なしで数値を出す
 const valueOf = (t, id) => t.person ? t.person.vals[id] : t.values[id];
-const ADULT_AGE = 20; // 推定年齢がこれ未満なら、大人向けの項目は「測定対象外」（推定は数歳ずれるので余裕を持たせる）
+const ADULT_AGE = 12; // 推定年齢がこれ未満なら、大人向けの項目は出さない（小学生くらいまで。童顔の大人が引っかからないように。ユーザーの想定は10歳未満で、推定のずれの分だけ上げた）
 const attrOf = t => t.person?.attr || t.attr || null;
 function labelFor(t, now) {
   const el = now - t.measureStart;
@@ -574,7 +595,8 @@ function labelFor(t, now) {
     // 年齢が分からない人・子どもに見える人には出さない（前に記録した数値があっても出さない）
     // イラストの顔は年齢を当てられないので、大人向けの項目は出さない
     if (info?.illust) return { num: '測定対象外', lv: 0, gray: true, sub: 'イラストは測れません' };
-    if (!info || info.age < ADULT_AGE) return { num: '測定対象外', lv: 0, gray: true, sub: '大人だけ測れます' };
+    if (!info) return { num: '測定対象外', lv: 0, gray: true, sub: '顔がよく見えません' };
+    if (info.age < ADULT_AGE) return { num: '測定不能', lv: 0, gray: true, sub: '若く見えすぎて測れません' };
   }
   if (!v) {
     const waiting = recognizer && !t.person && el < ID_WAIT_MS; // まだ誰か調べている
