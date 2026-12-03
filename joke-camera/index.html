@@ -121,7 +121,7 @@
 </div>
 
 <script type="module">
-const VERSION = '11';
+const VERSION = '12';
 const verEl = document.getElementById('ver'), startVerEl = document.getElementById('startVer');
 verEl.textContent = '版 ' + VERSION;
 startVerEl.textContent = '版 ' + VERSION + '（最新か確認中…）';
@@ -706,6 +706,14 @@ function drawScanBar(c, W, H, now, bottomOffset) {
   c.fillStyle = 'rgba(255,255,255,.35)'; roundRect(c, x, by, bw, bh, bh / 2); c.fill();
   const prog = !visible.length ? (now / 1500) % 1 : p;
   c.fillStyle = mode.color; roundRect(c, x, by, Math.max(bh, bw * prog), bh, bh / 2); c.fill();
+  // 男女・年齢を調べている間は、少し時間がかかることを書いておく
+  if (measuring && (mode.adult || mode.needsAttr) && visible.some(t => !attrOf(t))) {
+    const note = mode.id === 'size' ? '※男女・年齢を判定しているので少し時間がかかります' : '※年齢を判定しているので少し時間がかかります';
+    const nfs = fs * .72;
+    c.font = `700 ${nfs}px "M PLUS 1 Code", sans-serif`;
+    c.lineWidth = 3; c.strokeText(note, x, by + bh + nfs * 1.3);
+    c.fillStyle = '#ffe08a'; c.fillText(note, x, by + bh + nfs * 1.3);
+  }
 }
 
 // 左上の日時
