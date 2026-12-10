@@ -32,6 +32,8 @@
     display: flex; flex-direction: column; gap: 8px; background: linear-gradient(#000c, #0000); z-index: 5; }
   .title { display: flex; align-items: baseline; gap: 8px; font-weight: 700; font-size: 15px; }
   .title .back { color: var(--dim); text-decoration: none; font-weight: 500; font-size: 13px; }
+  .title .mini2 { border: 1px solid var(--line); background: var(--panel); color: var(--fg);
+    border-radius: 999px; padding: 2px 10px; font: inherit; font-size: 11px; font-weight: 700; }
   .title .mini { margin-left: auto; border: 1px solid var(--line); background: var(--panel); color: var(--fg);
     border-radius: 999px; padding: 2px 10px; font: inherit; font-size: 11px; font-weight: 700; }
   .title .ver { color: #fff !important; font-size: 13px !important; font-weight: 700 !important;
@@ -68,7 +70,20 @@
   /* 撮った写真 */
   #shot { position: fixed; inset: 0; z-index: 10; background: #000e; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 14px; padding: 20px; }
-  #shot img { max-width: 100%; max-height: 72vh; border-radius: 10px; }
+  #shot img, #shotView canvas { max-width: 100%; max-height: 72vh; border-radius: 10px; display: block; }
+  #shotView { display: flex; justify-content: center; max-width: 100%; }
+  #shot .row a.busy { opacity: .5; pointer-events: none; }
+  #flash { position: fixed; inset: 0; z-index: 12; background: #fff; opacity: 0; pointer-events: none; }
+  #flash.on { animation: flash .35s ease-out; }
+  @keyframes flash { from { opacity: .9; } to { opacity: 0; } }
+  #settings { position: fixed; inset: 0; z-index: 11; background: #000c; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  #settings .box { width: min(100%, 380px); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px;
+    display: flex; flex-direction: column; gap: 12px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  #settings h3 { margin: 0; font-size: 17px; }
+  #settings .grp { display: flex; flex-direction: column; gap: 6px; }
+  #settings .lbl { font-size: 12px; color: var(--dim); }
+  #settings label { font-size: 14px; display: flex; gap: 8px; align-items: center; }
+  #settings small { color: var(--dim); font-size: 11px; line-height: 1.5; }
   #shot .row { display: flex; gap: 10px; width: min(100%, 420px); }
   #shot .row button, #shot .row a { flex: 1; text-align: center; text-decoration: none; border: 1px solid var(--line);
     background: var(--panel); color: var(--fg); border-radius: 12px; padding: 12px; font: inherit; font-weight: 700; font-size: 15px; }
@@ -87,7 +102,7 @@
 </div>
 
 <div class="top">
-  <div class="title"><a class="back" href="../">← ツール一覧</a><span>ジョーク測定カメラ</span><button type="button" class="mini" id="people">記録 0人</button><span class="ver" id="ver"></span></div>
+  <div class="title"><a class="back" href="../">← ツール一覧</a><span>ジョーク測定カメラ</span><button type="button" class="mini" id="people">記録 0人</button><button type="button" class="mini2" id="settingsBtn">設定</button><span class="ver" id="ver"></span></div>
   <div class="modes" id="modes"></div>
   <div class="note">※ジョークです。数値はすべてでたらめです</div>
 </div>
@@ -110,8 +125,27 @@
   <button class="secondary" id="startPhoto" type="button">写真から測る</button>
 </div>
 
+<div id="flash"></div>
+<div id="settings" class="hidden">
+  <div class="box">
+    <h3>撮影の設定</h3>
+    <div class="grp"><div class="lbl">保存の形式</div>
+      <label><input type="radio" name="fmt" value="jpeg"> JPEG（速い・ファイルが小さい）</label>
+      <label><input type="radio" name="fmt" value="png"> PNG（画質が落ちない・少し遅い）</label></div>
+    <div class="grp"><div class="lbl">写真の大きさ</div>
+      <label><input type="radio" name="size" value="x1"> 等倍（カメラの映像の細かさのまま）</label>
+      <label><input type="radio" name="size" value="x2"> 2倍</label>
+      <label><input type="radio" name="size" value="720x1280"> 720×1280</label>
+      <label><input type="radio" name="size" value="1080x1920"> 1080×1920</label>
+      <label><input type="radio" name="size" value="1440x2560"> 1440×2560</label></div>
+    <small>2倍や大きいサイズは、カメラの映像を引き伸ばすだけなので、細かくはなりません（そのぶん遅くなります）</small>
+    <button type="button" class="primary" id="settingsClose">閉じる</button>
+  </div>
+</div>
+
 <div id="shot" class="hidden">
-  <img id="shotImg" alt="撮影した写真">
+  <div id="shotView"></div>
+  <img id="shotImg" alt="撮影した写真" class="hidden">
   <div class="row">
     <button type="button" id="shotClose">閉じる</button>
     <a id="shotSave" download="measure.png">保存</a>
@@ -121,7 +155,7 @@
 </div>
 
 <script type="module">
-const VERSION = '2.0.1';
+const VERSION = '2.1.0';
 const verEl = document.getElementById('ver'), startVerEl = document.getElementById('startVer');
 verEl.textContent = 'ver.' + VERSION;
 startVerEl.textContent = 'ver.' + VERSION + '（最新か確認中…）';
@@ -249,10 +283,59 @@ const video = document.getElementById('video');
 const photo = document.getElementById('photo');
 let photoMode = false, photoReady = false;
 // いま調べている元（カメラ映像か写真）
-const srcEl = () => photoMode ? photo : video;
-const srcW = () => photoMode ? photo.naturalWidth : video.videoWidth;
-const srcH = () => photoMode ? photo.naturalHeight : video.videoHeight;
+// 本体の向き（画面は縦のまま、本体を時計回りに何度回して持っているか: 0/90/180/270）
+let viewRot = 0;
+// 顔を探すときに、カメラの映像を時計回りに何度回すか（人がまっすぐ立って見えるように）
+let frameRot = 0;
+const rotCanvas = document.createElement('canvas');
+const rotCtx = rotCanvas.getContext('2d', { willReadFrequently: true });
+// 元の映像（写真）の大きさ
+const rawW = () => photoMode ? photo.naturalWidth : video.videoWidth;
+const rawH = () => photoMode ? photo.naturalHeight : video.videoHeight;
+// 顔を探す元（回したときは回した映像）
+const srcEl = () => photoMode ? photo : frameRot ? rotCanvas : video;
+const srcW = () => photoMode ? photo.naturalWidth : frameRot % 180 ? video.videoHeight : video.videoWidth;
+const srcH = () => photoMode ? photo.naturalHeight : frameRot % 180 ? video.videoWidth : video.videoHeight;
 const srcMirror = () => !photoMode && video.classList.contains('mirror');
+// 回した映像の位置 → 元の映像の位置
+function toRaw(x, y) {
+  const W0 = rawW(), H0 = rawH();
+  if (frameRot === 90) return [y, H0 - x];
+  if (frameRot === 180) return [W0 - x, H0 - y];
+  if (frameRot === 270) return [W0 - y, x];
+  return [x, y];
+}
+function updateRotCanvas() {
+  if (!frameRot) return;
+  const W0 = video.videoWidth, H0 = video.videoHeight;
+  const w = frameRot % 180 ? H0 : W0, h = frameRot % 180 ? W0 : H0;
+  if (rotCanvas.width !== w || rotCanvas.height !== h) { rotCanvas.width = w; rotCanvas.height = h; }
+  rotCtx.setTransform(1, 0, 0, 1, 0, 0);
+  if (frameRot === 90) { rotCtx.translate(H0, 0); rotCtx.rotate(Math.PI / 2); }
+  else if (frameRot === 180) { rotCtx.translate(W0, H0); rotCtx.rotate(Math.PI); }
+  else if (frameRot === 270) { rotCtx.translate(0, W0); rotCtx.rotate(-Math.PI / 2); }
+  rotCtx.drawImage(video, 0, 0);
+}
+
+// 本体の傾きを見て、向きを決める（縦・右に倒す・逆さま・左に倒す）
+const ROT_FORCE = new URLSearchParams(location.search).get('rot'); // 調べる用: ?rot=90 などで向きを固定
+if (ROT_FORCE !== null) viewRot = (+ROT_FORCE % 360 + 360) % 360;
+window.addEventListener('deviceorientation', e => {
+  if (ROT_FORCE !== null || e.beta == null || e.gamma == null) return;
+  const b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180;
+  // 画面の面に沿った重力の向き（右下がりで +x、上が上を向いていると -y）
+  const gx = Math.cos(b) * Math.sin(g), gy = -Math.sin(b);
+  if (Math.hypot(gx, gy) < 0.5) return; // ほぼ平らに置いているときは向きを変えない
+  const ang = (Math.atan2(gx, -gy) * 180 / Math.PI + 360) % 360;
+  const near = Math.round(ang / 90) % 4 * 90;
+  const diff = Math.abs(((ang - near + 540) % 360) - 180);
+  if (near !== viewRot && 180 - diff < 30) { viewRot = near; log('rot', viewRot); } // 真ん中寄りまで傾けたら切り替える
+});
+// iPhone は傾きの感知に許可がいる（ボタンを押したときに聞く）
+async function askOrientation() {
+  try { if (typeof DeviceOrientationEvent?.requestPermission === 'function') log('orientation', await DeviceOrientationEvent.requestPermission()); }
+  catch (e) { log('orientation error', String(e)); }
+}
 const overlay = document.getElementById('overlay');
 const ctx = overlay.getContext('2d');
 const statusEl = document.getElementById('status');
@@ -631,15 +714,30 @@ const levelColor = lv => lv < .34 ? '#3dff3d' : lv < .67 ? '#ffee00' : '#ff2a2a'
 // 映像の座標 → 表示している画面の座標（object-fit: cover と左右反転を考える）
 // 写真のときは上下のボタンの間に全体が収まるように（top, bottom はその余白）
 function viewMap(W, H, top = 0, bottom = 0) {
-  const vw = srcW(), vh = srcH();
+  const vw = rawW(), vh = rawH();
   const AH = H - top - bottom;
   const s = photoMode ? Math.min(W / vw, AH / vh) : Math.max(W / vw, H / vh);
   const ox = (W - vw * s) / 2, oy = photoMode ? top + (AH - vh * s) / 2 : (H - vh * s) / 2;
   const mirror = srcMirror();
-  return { s, map: (x, y) => [mirror ? W - (ox + x * s) : ox + x * s, oy + y * s] };
+  return { s, map: (x0, y0) => { const [x, y] = toRaw(x0, y0); return [mirror ? W - (ox + x * s) : ox + x * s, oy + y * s]; } };
 }
 
-function drawLabels(c, W, H, mapper, scale, now, minTop) {
+// 持っている向き（rot）に合わせて、数字や枠を回して描く。中身は「持っている人から見た向き」の座標で描く
+function drawLabels(c, W, H, mapper, scale, now, minTop, rot = 0) {
+  if (!rot) return drawLabelsFlat(c, W, H, mapper, scale, now, minTop);
+  const a = -rot * Math.PI / 180;
+  const W2 = rot % 180 ? H : W, H2 = rot % 180 ? W : H;
+  c.save();
+  c.translate(W / 2, H / 2); c.rotate(a); c.translate(-W2 / 2, -H2 / 2);
+  const cos = Math.cos(-a), sin = Math.sin(-a);
+  const m2 = { s: mapper.s, map: (x, y) => {
+    const [sx, sy] = mapper.map(x, y), dx = sx - W / 2, dy = sy - H / 2;
+    return [dx * cos - dy * sin + W2 / 2, dx * sin + dy * cos + H2 / 2];
+  } };
+  drawLabelsFlat(c, W2, H2, m2, scale, now, 8);
+  c.restore();
+}
+function drawLabelsFlat(c, W, H, mapper, scale, now, minTop) {
   const unit = Math.min(W, H);
   const items = [];
   for (const t of tracks) {
@@ -828,8 +926,12 @@ function loop() {
   if (!srcW()) return;
   const now = performance.now();
   // 写真は止まっているので毎回調べる（区切った部分を順番に見て、小さい顔も拾う）
+  // 前のカメラは映像が鏡の逆なので、回す向きも逆になる
+  const fr = photoMode ? 0 : srcMirror() ? (360 - viewRot) % 360 : viewRot;
+  if (fr !== frameRot) { frameRot = fr; tracks = []; tilesKey = ''; log('frameRot', frameRot); }
   if (detector && (photoMode || video.currentTime !== lastVideoTime)) {
     lastVideoTime = video.currentTime;
+    updateRotCanvas();
     try { updateTracks(detectFaces(), now); identifyStep(now); attrStep(now); }
     catch (e) { log('detect error', String(e)); }
   }
@@ -842,47 +944,87 @@ function loop() {
   ctx.clearRect(0, 0, W, H);
   const topH = document.querySelector('.top').offsetHeight, bottomH = document.querySelector('.bottom').offsetHeight;
   if (photoMode) { photo.style.top = topH + 'px'; photo.style.height = (H - topH - bottomH) + 'px'; }
-  drawLabels(ctx, W, H, viewMap(W, H, topH, bottomH), 1, now, topH);
+  drawLabels(ctx, W, H, viewMap(W, H, topH, bottomH), 1, now, topH, photoMode ? 0 : viewRot);
   drawScanBar(ctx, W, H, now, bottomH);
 }
 
 /* ---------- 撮影 ---------- */
+// 設定（スマホに覚えておく）
+const SETTINGS_KEY = 'joke-camera-settings-v1';
+let settings = { fmt: 'jpeg', size: 'x1' };
+try { settings = { ...settings, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; } catch (e) {}
+const settingsEl = document.getElementById('settings');
+function showSettings() {
+  for (const r of settingsEl.querySelectorAll('input[name=fmt]')) r.checked = r.value === settings.fmt;
+  for (const r of settingsEl.querySelectorAll('input[name=size]')) r.checked = r.value === settings.size;
+  settingsEl.classList.remove('hidden');
+}
+settingsEl.addEventListener('change', e => {
+  if (e.target.name === 'fmt' || e.target.name === 'size') settings[e.target.name] = e.target.value;
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (err) {}
+  log('settings', settings);
+});
+document.getElementById('settingsBtn').onclick = showSettings;
+document.getElementById('settingsClose').onclick = () => settingsEl.classList.add('hidden');
+
 const shot = document.getElementById('shot');
-let shotBlob = null;
+let shotBlob = null, shotType = 'image/jpeg', shotName = '';
 document.getElementById('snap').onclick = async () => {
-  if (!srcW()) return;
-  // カメラは画面に見えている範囲を、写真は写真全体を、数値付きの画像にする
+  if (!rawW()) return;
+  const t0 = performance.now();
+  // 押した瞬間に画面を白く光らせて「撮れた」と分かるようにする
+  const fl = document.getElementById('flash'); fl.classList.remove('on'); void fl.offsetWidth; fl.classList.add('on');
+  const rot = photoMode ? 0 : viewRot;
+  // カメラは画面に見えている範囲を、写真は写真全体を、数値付きの画像にする（W, H は描くときの大きさ）
   let W = overlay.clientWidth, H = overlay.clientHeight;
-  if (photoMode) { const f = 800 / Math.max(srcW(), srcH()); W = Math.round(srcW() * f); H = Math.round(srcH() * f); }
-  const k = 2;
-  const cv = document.createElement('canvas');
-  cv.width = Math.round(W * k); cv.height = Math.round(H * k);
-  const c = cv.getContext('2d');
-  c.scale(k, k);
+  if (photoMode) { const f = 800 / Math.max(rawW(), rawH()); W = Math.round(rawW() * f); H = Math.round(rawH() * f); }
   const m = viewMap(W, H);
-  const vw = srcW() * m.s, vh = srcH() * m.s;
+  // 仕上がりの大きさ: 等倍＝元の映像の細かさ、2倍、または指定の大きさ（持っている向きに合わせて縦横を入れ替える）
+  const FW = rot % 180 ? H : W, FH = rot % 180 ? W : H; // 仕上がり（持っている人から見た向き）の縦横
+  let k;
+  if (settings.size === 'x2') k = 2 / m.s;
+  else if (/^\d+x\d+$/.test(settings.size)) {
+    let [tw, th] = settings.size.split('x').map(Number);
+    if (FW > FH) [tw, th] = [th, tw];
+    k = Math.min(tw / FW, th / FH);
+  } else k = 1 / m.s;
+  k = Math.min(k, 4096 / Math.max(W, H)); // 大きすぎるとスマホのメモリが足りなくなる
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(FW * k); cv.height = Math.round(FH * k);
+  const c = cv.getContext('2d');
+  // 持っている向きに回してから、画面と同じ並びで描く
+  c.translate(cv.width / 2, cv.height / 2); c.rotate(rot * Math.PI / 180); c.scale(k, k); c.translate(-W / 2, -H / 2);
+  const vw = rawW() * m.s, vh = rawH() * m.s;
   c.save();
   if (srcMirror()) { c.translate(W, 0); c.scale(-1, 1); }
-  c.drawImage(srcEl(), (W - vw) / 2, (H - vh) / 2, vw, vh);
+  c.drawImage(photoMode ? photo : video, (W - vw) / 2, (H - vh) / 2, vw, vh);
   c.restore();
-  drawLabels(c, W, H, m, 1, performance.now(), 30);
+  drawLabels(c, W, H, m, 1, performance.now(), rot ? 8 : 30, rot);
+  // 日時と注意書きは、仕上がりの向きで描く
+  c.setTransform(k, 0, 0, k, 0, 0);
   drawClock(c, 10);
   c.font = '500 11px "M PLUS 1 Code", sans-serif'; c.textAlign = 'right'; c.fillStyle = 'rgba(255,255,255,.7)';
-  c.fillText('※ジョークです', W - 8, H - 8);
-  shotBlob = await new Promise(r => cv.toBlob(r, 'image/png'));
-  const url = URL.createObjectURL(shotBlob);
-  document.getElementById('shotImg').src = url;
-  const a = document.getElementById('shotSave');
-  a.href = url; a.download = 'measure-' + Date.now() + '.png';
-  const file = new File([shotBlob], a.download, { type: 'image/png' });
-  document.getElementById('shotShare').classList.toggle('hidden', !(navigator.canShare && navigator.canShare({ files: [file] })));
+  c.fillText('※ジョークです', FW - 8, FH - 8);
+  // 先に写真を見せて、保存用の変換は後から
+  const view = document.getElementById('shotView'), img = document.getElementById('shotImg'), a = document.getElementById('shotSave');
+  view.replaceChildren(cv); view.classList.remove('hidden'); img.classList.add('hidden');
+  a.classList.add('busy'); a.textContent = '準備中…';
+  document.getElementById('shotShare').classList.add('hidden');
   shot.classList.remove('hidden');
-  log('snap', cv.width + 'x' + cv.height);
+  log('snap shown', cv.width + 'x' + cv.height, Math.round(performance.now() - t0) + 'ms');
+  shotType = settings.fmt === 'png' ? 'image/png' : 'image/jpeg';
+  shotName = 'measure-' + Date.now() + (settings.fmt === 'png' ? '.png' : '.jpg');
+  shotBlob = await new Promise(r => cv.toBlob(r, shotType, 0.92));
+  const url = URL.createObjectURL(shotBlob);
+  img.src = url; img.onload = () => { img.classList.remove('hidden'); view.classList.add('hidden'); }; // 長押しで保存できるように画像に差し替える
+  a.href = url; a.download = shotName; a.classList.remove('busy'); a.textContent = '保存';
+  const file = new File([shotBlob], shotName, { type: shotType });
+  document.getElementById('shotShare').classList.toggle('hidden', !(navigator.canShare && navigator.canShare({ files: [file] })));
+  log('snap saved', settings.fmt, Math.round(shotBlob.size / 1024) + 'KB', Math.round(performance.now() - t0) + 'ms');
 };
 document.getElementById('shotClose').onclick = () => shot.classList.add('hidden');
 document.getElementById('shotShare').onclick = async () => {
-  const a = document.getElementById('shotSave');
-  try { await navigator.share({ files: [new File([shotBlob], a.download, { type: 'image/png' })] }); }
+  try { await navigator.share({ files: [new File([shotBlob], shotName, { type: shotType })] }); }
   catch (e) { log('share', String(e)); }
 };
 
@@ -954,12 +1096,14 @@ async function startModels() {
   attrLoading = false;
 }
 document.getElementById('startPhoto').onclick = async () => {
+  askOrientation();
   if (!await usePhoto(await pickFile())) return;
   statusEl.classList.add('hidden');
   await startModels();
 };
 
 document.getElementById('start').onclick = async () => {
+  askOrientation();
   const btn = document.getElementById('start');
   const p = statusEl.querySelector('p');
   btn.disabled = true;
