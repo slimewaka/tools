@@ -155,7 +155,7 @@
 </div>
 
 <script type="module">
-const VERSION = '2.1.0';
+const VERSION = '2.1.1';
 const verEl = document.getElementById('ver'), startVerEl = document.getElementById('startVer');
 verEl.textContent = 'ver.' + VERSION;
 startVerEl.textContent = 'ver.' + VERSION + '（最新か確認中…）';
@@ -329,7 +329,7 @@ window.addEventListener('deviceorientation', e => {
   const ang = (Math.atan2(gx, -gy) * 180 / Math.PI + 360) % 360;
   const near = Math.round(ang / 90) % 4 * 90;
   const diff = Math.abs(((ang - near + 540) % 360) - 180);
-  if (near !== viewRot && 180 - diff < 30) { viewRot = near; log('rot', viewRot); } // 真ん中寄りまで傾けたら切り替える
+  if (near !== viewRot && diff < 30) { viewRot = near; log('rot', viewRot); } // 目安の向きから30度以内まで傾けたら切り替える
 });
 // iPhone は傾きの感知に許可がいる（ボタンを押したときに聞く）
 async function askOrientation() {
