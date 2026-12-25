@@ -158,7 +158,7 @@
 </div>
 
 <script type="module">
-const VERSION = '2.1.2';
+const VERSION = '2.2.0';
 const verEl = document.getElementById('ver'), startVerEl = document.getElementById('startVer');
 verEl.textContent = 'ver.' + VERSION;
 startVerEl.textContent = 'ver.' + VERSION + '（最新か確認中…）';
@@ -299,9 +299,9 @@ const photoCanvas = document.createElement('canvas');
 const rawW = () => photoMode ? photoCanvas.width : video.videoWidth;
 const rawH = () => photoMode ? photoCanvas.height : video.videoHeight;
 // 顔を探す元（回したときは回した映像）
-const srcEl = () => photoMode ? photoCanvas : frameRot ? rotCanvas : video;
-const srcW = () => photoMode ? photoCanvas.width : frameRot % 180 ? video.videoHeight : video.videoWidth;
-const srcH = () => photoMode ? photoCanvas.height : frameRot % 180 ? video.videoWidth : video.videoHeight;
+const srcEl = () => frameRot ? rotCanvas : photoMode ? photoCanvas : video;
+const srcW = () => frameRot % 180 ? rawH() : rawW();
+const srcH = () => frameRot % 180 ? rawW() : rawH();
 const srcMirror = () => !photoMode && video.classList.contains('mirror');
 // 回した映像の位置 → 元の映像の位置
 function toRaw(x, y) {
@@ -311,16 +311,20 @@ function toRaw(x, y) {
   if (frameRot === 270) return [W0 - y, x];
   return [x, y];
 }
+// 写真の中の人の向き: 写真を時計回りに何度回すと、人がまっすぐ立って見えるか（顔の向きの多数決で決める）
+let photoRot = 0, photoRotDecided = false, photoRotBusy = false, photoToken = 0, rotDrawnKey = '';
 function updateRotCanvas() {
   if (!frameRot) return;
-  const W0 = video.videoWidth, H0 = video.videoHeight;
+  // 写真は止まっているので、同じ写真・同じ向きなら描き直さない
+  if (photoMode) { const key = photo.src + '|' + frameRot; if (rotDrawnKey === key) return; rotDrawnKey = key; } else rotDrawnKey = '';
+  const W0 = rawW(), H0 = rawH();
   const w = frameRot % 180 ? H0 : W0, h = frameRot % 180 ? W0 : H0;
   if (rotCanvas.width !== w || rotCanvas.height !== h) { rotCanvas.width = w; rotCanvas.height = h; }
   rotCtx.setTransform(1, 0, 0, 1, 0, 0);
   if (frameRot === 90) { rotCtx.translate(H0, 0); rotCtx.rotate(Math.PI / 2); }
   else if (frameRot === 180) { rotCtx.translate(W0, H0); rotCtx.rotate(Math.PI); }
   else if (frameRot === 270) { rotCtx.translate(0, W0); rotCtx.rotate(-Math.PI / 2); }
-  rotCtx.drawImage(video, 0, 0);
+  rotCtx.drawImage(photoMode ? photoCanvas : video, 0, 0);
 }
 
 // 本体の傾きを見て、向きを決める（縦・右に倒す・逆さま・左に倒す）
@@ -833,7 +837,8 @@ function drawScanBar(c, W, H, now, bottomOffset) {
   const fs = Math.max(13, Math.min(W, H) * .032);
   const x = 14, y = H - bottomOffset - fs * 2.6;
   const idDone = visible.filter(t => t.person || t.gaveUp).length;
-  const msg = !visible.length ? (photoMode && !photoBoxesSrc ? '写真を調べています…' : '人をさがしています…')
+  const msg = photoMode && !photoRotDecided ? '写真の向きを調べています…'
+    : !visible.length ? (photoMode && !photoBoxesSrc ? '写真を調べています…' : '人をさがしています…')
     : measuring && recognizer && idDone < visible.length ? `顔を見分けています ${idDone}/${visible.length}人`
     : measuring ? mode.name + 'をスキャン中…' : mode.name + 'のスキャン完了（' + visible.length + '人）';
   c.font = `700 ${fs}px "M PLUS 1 Code", sans-serif`;
@@ -900,8 +905,8 @@ function overlaps(a, b) {
 let photoBoxes = null, photoBoxesSrc = '';
 function detectFaces() {
   if (photoMode) {
-    if (!photoReady) return [];
-    if (photoBoxesSrc !== photo.src) {
+    if (!photoReady || !photoRotDecided) return [];
+    if (photoBoxesSrc !== photo.src + '|' + frameRot) {
       // 細かく区切って拡大した部分の結果ほど顔の位置が正確なので、小さい区切りから順に採用し、全体は最後
       const vw = srcW(), vh = srcH();
       photoBoxes = [];
@@ -909,7 +914,7 @@ function detectFaces() {
         for (const b of detectTile(t)) if (!photoBoxes.some(o => overlaps(o, b))) photoBoxes.push(b);
       for (const b of detector.detectForVideo(srcEl(), ++detectTs).detections.map(d => toBox(d, 0, 0, 1, vw, vh)))
         if (!photoBoxes.some(o => overlaps(o, b))) photoBoxes.push(b);
-      photoBoxesSrc = photo.src;
+      photoBoxesSrc = photo.src + '|' + frameRot;
       log('photo faces', photoBoxes.length);
     }
     return photoBoxes.map(b => ({ ...b }));
@@ -927,6 +932,47 @@ function detectOnce() {
   return boxes;
 }
 // 区切った一部分を拡大して調べる
+// 写真の向きを決める: 写真を4つの向きに回して顔を探し、はっきり見つかった顔がいちばん多い向きにする（同数なら確かさの合計が大きい向き）
+async function decidePhotoRot(token) {
+  photoRotBusy = true;
+  try {
+    const W0 = photoCanvas.width, H0 = photoCanvas.height, f = Math.min(1, 1280 / Math.max(W0, H0));
+    const stats = [];
+    for (const r of [0, 90, 180, 270]) {
+      const cv = document.createElement('canvas');
+      const w = Math.round((r % 180 ? H0 : W0) * f), h = Math.round((r % 180 ? W0 : H0) * f);
+      cv.width = w; cv.height = h;
+      const c = cv.getContext('2d');
+      c.translate(w / 2, h / 2); c.rotate(r * Math.PI / 180); c.scale(f, f); c.drawImage(photoCanvas, -W0 / 2, -H0 / 2);
+      const boxes = [];
+      for (const t of makeTiles(w, h).sort((a, b) => a.size - b.size)) {
+        for (const b of detectTileOn(cv, t)) if (!boxes.some(o => overlaps(o, b))) boxes.push(b);
+        await new Promise(ok => requestAnimationFrame(ok)); // 画面を止めないように、1か所ずつ
+        if (token !== photoToken) return;
+      }
+      for (const b of detector.detectForVideo(cv, ++detectTs).detections.map(d => toBox(d, 0, 0, 1, w, h)))
+        if (!boxes.some(o => overlaps(o, b))) boxes.push(b);
+      const good = boxes.filter(b => b.score >= 0.75);
+      stats.push({ r, n: good.length, s: good.reduce((a, b) => a + b.score, 0) });
+    }
+    stats.sort((a, b) => b.n - a.n || b.s - a.s);
+    if (token !== photoToken) return;
+    photoRot = stats[0].n ? stats[0].r : 0;
+    photoRotDecided = true; tracks = []; photoBoxesSrc = '';
+    log('photoRot', photoRot, JSON.stringify(stats.map(x => [x.r, x.n, +x.s.toFixed(2)])));
+  } catch (e) { log('photoRot error', String(e)); photoRot = 0; photoRotDecided = true; }
+  finally { if (token === photoToken) photoRotBusy = false; }
+}
+function detectTileOn(cv, t) {
+  tileCtx.drawImage(cv, t.x, t.y, t.size, t.size, 0, 0, 256, 256);
+  const k = t.size / 256, out = [];
+  for (const d of detector.detectForVideo(tileCanvas, ++detectTs).detections) {
+    const b = toBox(d, t.x, t.y, k, t.size, t.size);
+    if (b.x - t.x < 2 || b.y - t.y < 2 || t.x + t.size - b.x - b.w < 2 || t.y + t.size - b.y - b.h < 2) continue;
+    out.push(b);
+  }
+  return out;
+}
 function detectTile(t) {
   tileCtx.drawImage(srcEl(), t.x, t.y, t.size, t.size, 0, 0, 256, 256);
   const k = t.size / 256, out = [];
@@ -946,7 +992,9 @@ function loop() {
   const now = performance.now();
   // 写真は止まっているので毎回調べる（区切った部分を順番に見て、小さい顔も拾う）
   // 前のカメラは映像が鏡の逆なので、回す向きも逆になる
-  const fr = photoMode ? 0 : srcMirror() ? (360 - viewRot) % 360 : viewRot;
+  // 写真は、まだ向きが決まっていなければ決める（決まるまで顔は出さない）
+  if (photoMode && photoReady && !photoRotDecided && !photoRotBusy && detector) decidePhotoRot(photoToken);
+  const fr = photoMode ? photoRot : srcMirror() ? (360 - viewRot) % 360 : viewRot;
   if (fr !== frameRot) { frameRot = fr; tracks = []; tilesKey = ''; log('frameRot', frameRot); }
   if (detector && (photoMode || video.currentTime !== lastVideoTime)) {
     lastVideoTime = video.currentTime;
@@ -963,7 +1011,7 @@ function loop() {
   ctx.clearRect(0, 0, W, H);
   const topH = document.querySelector('.top').offsetHeight, bottomH = document.querySelector('.bottom').offsetHeight;
   if (photoMode) { photo.style.top = topH + 'px'; photo.style.height = (H - topH - bottomH) + 'px'; }
-  drawLabels(ctx, W, H, viewMap(W, H, topH, bottomH), 1, now, topH, photoMode ? 0 : viewRot);
+  drawLabels(ctx, W, H, viewMap(W, H, topH, bottomH), 1, now, topH, photoMode ? photoRot : viewRot);
   drawScanBar(ctx, W, H, now, bottomH);
 }
 
@@ -993,7 +1041,7 @@ document.getElementById('snap').onclick = async () => {
   const t0 = performance.now();
   // 押した瞬間に画面を白く光らせて「撮れた」と分かるようにする
   const fl = document.getElementById('flash'); fl.classList.remove('on'); void fl.offsetWidth; fl.classList.add('on');
-  const rot = photoMode ? 0 : viewRot;
+  const rot = photoMode ? photoRot : viewRot;
   // カメラは画面に見えている範囲を、写真は写真全体を、数値付きの画像にする（W, H は描くときの大きさ）
   let W = overlay.clientWidth, H = overlay.clientHeight;
   if (photoMode) { const f = 800 / Math.max(rawW(), rawH()); W = Math.round(rawW() * f); H = Math.round(rawH() * f); }
@@ -1084,6 +1132,7 @@ async function usePhoto(file) {
   photoCanvas.getContext('2d').drawImage(bmp || photo, 0, 0, photoCanvas.width, photoCanvas.height);
   bmp?.close?.();
   photoBoxesSrc = '';
+  photoToken++; photoRot = 0; photoRotDecided = false; photoRotBusy = false; rotDrawnKey = '';
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   photoMode = true;
   photo.classList.remove('hidden'); video.classList.add('hidden');
