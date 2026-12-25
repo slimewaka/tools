@@ -73,6 +73,8 @@
   #shot img, #shotView canvas { max-width: 100%; max-height: 72vh; border-radius: 10px; display: block; }
   #shotView { display: flex; justify-content: center; max-width: 100%; }
   #shot .row a.busy { opacity: .5; pointer-events: none; }
+  #busy { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 6; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 12px; padding: 12px 18px; font-size: 15px; font-weight: 700; }
   #flash { position: fixed; inset: 0; z-index: 12; background: #fff; opacity: 0; pointer-events: none; }
   #flash.on { animation: flash .35s ease-out; }
   @keyframes flash { from { opacity: .9; } to { opacity: 0; } }
@@ -126,6 +128,7 @@
 </div>
 
 <div id="flash"></div>
+<div id="busy" class="hidden">カメラを起動中…</div>
 <div id="settings" class="hidden">
   <div class="box">
     <h3>撮影の設定</h3>
@@ -155,7 +158,7 @@
 </div>
 
 <script type="module">
-const VERSION = '2.1.1';
+const VERSION = '2.1.2';
 const verEl = document.getElementById('ver'), startVerEl = document.getElementById('startVer');
 verEl.textContent = 'ver.' + VERSION;
 startVerEl.textContent = 'ver.' + VERSION + '（最新か確認中…）';
@@ -269,6 +272,7 @@ for (const m of MODES) {
   b.type = 'button'; b.textContent = m.name; b.style.setProperty('--c', m.color);
   b.setAttribute('aria-pressed', m === mode);
   b.onclick = () => {
+    lastInteract = performance.now();
     mode = m;
     for (const x of modesEl.children) x.setAttribute('aria-pressed', x === b);
     // 種類を変えたら測り直しの演出をする（同じ人の値は種類ごとに覚えておく）
@@ -290,12 +294,14 @@ let frameRot = 0;
 const rotCanvas = document.createElement('canvas');
 const rotCtx = rotCanvas.getContext('2d', { willReadFrequently: true });
 // 元の映像（写真）の大きさ
-const rawW = () => photoMode ? photo.naturalWidth : video.videoWidth;
-const rawH = () => photoMode ? photo.naturalHeight : video.videoHeight;
+// 写真は、読み込んだときに正しい向き（スマホの写真の向きの情報どおり）で描き直し、顔を探すのも数字を出すのもこれで行う
+const photoCanvas = document.createElement('canvas');
+const rawW = () => photoMode ? photoCanvas.width : video.videoWidth;
+const rawH = () => photoMode ? photoCanvas.height : video.videoHeight;
 // 顔を探す元（回したときは回した映像）
-const srcEl = () => photoMode ? photo : frameRot ? rotCanvas : video;
-const srcW = () => photoMode ? photo.naturalWidth : frameRot % 180 ? video.videoHeight : video.videoWidth;
-const srcH = () => photoMode ? photo.naturalHeight : frameRot % 180 ? video.videoWidth : video.videoHeight;
+const srcEl = () => photoMode ? photoCanvas : frameRot ? rotCanvas : video;
+const srcW = () => photoMode ? photoCanvas.width : frameRot % 180 ? video.videoHeight : video.videoWidth;
+const srcH = () => photoMode ? photoCanvas.height : frameRot % 180 ? video.videoWidth : video.videoHeight;
 const srcMirror = () => !photoMode && video.classList.contains('mirror');
 // 回した映像の位置 → 元の映像の位置
 function toRaw(x, y) {
@@ -343,6 +349,10 @@ let facing = 'environment';
 let stream = null;
 
 async function openCamera() {
+  const busy = document.getElementById('busy'); busy.classList.remove('hidden');
+  try { await openCameraInner(); } finally { busy.classList.add('hidden'); }
+}
+async function openCameraInner() {
   if (stream) stream.getTracks().forEach(t => t.stop());
   log('camera open', facing);
   stream = await navigator.mediaDevices.getUserMedia({
@@ -518,6 +528,7 @@ function assignPerson(t) {
 if (DEBUG) window.__jc = { get tracks() { return tracks; }, alignFace, alignCanvas, estimateAttr, get attrCanvas() { return attrCanvas; } };
 
 /* ---------- 男女・年齢の推定（HSE FaceRes を TensorFlow.js で動かす） ---------- */
+let lastInteract = 0, lastIdleAttr = 0; // 最後に操作した時刻、裏で最後に調べた時刻
 let attrModel = null, attrBusy = false, attrLoading = true; // 読み込み中は「まだ調べている」扱い
 async function loadAttr() {
   if (!window.tf) await new Promise((ok, ng) => {
@@ -584,8 +595,9 @@ function flatness() {
 }
 // 切り出し方を変えて4回推定し、真ん中の値を使う（1回だと大きく外れることがある）
 const median = arr => { const a = [...arr].sort((x, y) => x - y); return a[Math.floor(a.length / 2)]; };
-async function estimateAttrRobust(t) {
-  const r = await estimateAttr(t);
+async function estimateAttrRobust(t, light = false) {
+  // light: 裏で先に調べるときは、軽い2通りの切り出しだけにする（画面が止まる時間を短くする）
+  const r = await estimateAttr(t, light ? [[1.45, false], [1.7, true]] : null);
   if (!r) return null;
   const g = r.gs.reduce((s, x) => s + x, 0) / r.gs.length;
   drawAttrCrop(t, 1.0, false, 0);
@@ -616,16 +628,20 @@ async function attrStep(now) {
   if (!attrModel || attrBusy) return;
   // 男女・年齢を使う項目（年齢・経験人数・大きさ）を選んでいるときは、すぐ調べる。
   // ほかの項目のときは、映っている人の数値が出そろって手が空いてから、裏で先に調べておく（最初の表示を遅くしない）
-  if (!(mode.adult || mode.needsAttr)) {
+  const idle = !(mode.adult || mode.needsAttr);
+  if (idle) {
+    // 裏で先に調べるのは、操作してから3秒たち、前の計算から2秒あけたときだけ（画面が止まる時間を短くする）
+    if (now - lastInteract < 3000 || now - lastIdleAttr < 2000) return;
     const visible = tracks.filter(t => now - t.seen < 900);
     if (!visible.length || visible.some(t => !t.person || !valueOf(t, mode.id))) return;
+    lastIdleAttr = now;
   }
   const t = tracks.find(t => t.seen === now && wantsAttr(t, now));
   if (!t) return;
   attrBusy = true;
   try {
     const t0 = performance.now();
-    const r = await estimateAttrRobust(t);
+    const r = await estimateAttrRobust(t, idle);
     if (DEBUG) log('attr ms', Math.round(performance.now() - t0));
     if (r) {
       t.attrRuns = (t.attrRuns || 0) + 1; t.attrAt = performance.now();
@@ -816,7 +832,10 @@ function drawScanBar(c, W, H, now, bottomOffset) {
   }
   const fs = Math.max(13, Math.min(W, H) * .032);
   const x = 14, y = H - bottomOffset - fs * 2.6;
-  const msg = !visible.length ? '人をさがしています…' : measuring ? mode.name + 'をスキャン中…' : mode.name + 'のスキャン完了（' + visible.length + '人）';
+  const idDone = visible.filter(t => t.person || t.gaveUp).length;
+  const msg = !visible.length ? (photoMode && !photoBoxesSrc ? '写真を調べています…' : '人をさがしています…')
+    : measuring && recognizer && idDone < visible.length ? `顔を見分けています ${idDone}/${visible.length}人`
+    : measuring ? mode.name + 'をスキャン中…' : mode.name + 'のスキャン完了（' + visible.length + '人）';
   c.font = `700 ${fs}px "M PLUS 1 Code", sans-serif`;
   c.textAlign = 'left'; c.textBaseline = 'alphabetic';
   c.lineWidth = 4; c.strokeStyle = 'rgba(0,0,0,.6)'; c.lineJoin = 'round';
@@ -997,7 +1016,7 @@ document.getElementById('snap').onclick = async () => {
   const vw = rawW() * m.s, vh = rawH() * m.s;
   c.save();
   if (srcMirror()) { c.translate(W, 0); c.scale(-1, 1); }
-  c.drawImage(photoMode ? photo : video, (W - vw) / 2, (H - vh) / 2, vw, vh);
+  c.drawImage(photoMode ? photoCanvas : video, (W - vw) / 2, (H - vh) / 2, vw, vh);
   c.restore();
   drawLabels(c, W, H, m, 1, performance.now(), rot ? 8 : 30, rot);
   // 日時と注意書きは、仕上がりの向きで描く
@@ -1056,17 +1075,28 @@ async function usePhoto(file) {
   photoReady = false; // 読み込み終わるまで顔を探さない
   photo.src = url;
   try { await photo.decode(); } catch (e) { alert('この画像は読み込めませんでした。'); log('photo decode', String(e)); return false; }
+  // 正しい向きで描き直す（とても大きい写真は、長い辺2048まで縮めて計算を軽くする）
+  let bmp = null;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { log('bitmap', String(e)); }
+  const iw = bmp ? bmp.width : photo.naturalWidth, ih = bmp ? bmp.height : photo.naturalHeight;
+  const f = Math.min(1, 2048 / Math.max(iw, ih));
+  photoCanvas.width = Math.round(iw * f); photoCanvas.height = Math.round(ih * f);
+  photoCanvas.getContext('2d').drawImage(bmp || photo, 0, 0, photoCanvas.width, photoCanvas.height);
+  bmp?.close?.();
   photoBoxesSrc = '';
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   photoMode = true;
   photo.classList.remove('hidden'); video.classList.add('hidden');
   document.getElementById('flip').textContent = 'カメラ';
   tracks = [];
-  photoReady = true;
-  log('photo', photo.naturalWidth + 'x' + photo.naturalHeight);
+  lastInteract = performance.now();
+  // 写真が画面に出てから調べ始める（先に調べると、写真が出ないまま待たされる）
+  requestAnimationFrame(() => requestAnimationFrame(() => { photoReady = true; }));
+  log('photo', iw + 'x' + ih, '->', photoCanvas.width + 'x' + photoCanvas.height);
   return true;
 }
 async function useCamera() {
+  lastInteract = performance.now();
   photoMode = false;
   photo.classList.add('hidden'); video.classList.remove('hidden');
   document.getElementById('flip').textContent = '切替';
